@@ -1,14 +1,14 @@
+import logging
+
 import stripe
 from django.conf import settings
 from django.http import JsonResponse
-from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_http_methods
 from rest_framework import generics, status
+from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from borrowings.models import Borrowing, Payment
-from borrowings.permissions import IsAdminOrOwner
 from borrowings.serializers import (
     BorrowingDetailSerializer,
     BorrowingCreateSerializer,
@@ -19,9 +19,18 @@ from borrowings.serializers import (
 
 stripe.api_key = settings.STRIPE_API_KEY
 
+logger = logging.getLogger(__name__)
+
+
+def own_payments(user):
+    if user.is_staff:
+        return Payment.objects.all()
+    return Payment.objects.filter(borrowing_id__borrower=user)
+
 
 class BorrowingListView(generics.ListAPIView):
     serializer_class = BorrowingDetailSerializer
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
         if self.request.user.is_staff:
@@ -33,9 +42,13 @@ class BorrowingListView(generics.ListAPIView):
 
 
 class BorrowingDetailView(generics.RetrieveAPIView):
-    queryset = Borrowing.objects.all()
     serializer_class = BorrowingDetailSerializer
     permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        if self.request.user.is_staff:
+            return Borrowing.objects.all()
+        return Borrowing.objects.filter(borrower=self.request.user)
 
 
 class BorrowingCreateView(generics.CreateAPIView):
@@ -66,28 +79,30 @@ class ReturnBorrowingView(generics.UpdateAPIView):
 
 class PaymentListView(generics.ListAPIView):
     serializer_class = PaymentSerializer
-    permission_classes = [IsAdminOrOwner]
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        user = self.request.user
-        if user.is_staff:
-            return Payment.objects.all()
-        return Payment.objects.filter(user=user)
+        return own_payments(self.request.user)
 
 
 class PaymentDetailView(generics.RetrieveAPIView):
-    queryset = Payment.objects.all()
     serializer_class = PaymentSerializer
-    permission_classes = [IsAdminOrOwner]
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return own_payments(self.request.user)
 
 
 class PaymentCreateView(generics.CreateAPIView):
     serializer_class = PaymentSerializer
-    permission_classes = [IsAdminOrOwner]
+    permission_classes = [IsAuthenticated]
+
+    def perform_create(self, serializer):
+        serializer.save(status="PENDING")
 
 
-@require_http_methods(["POST", "GET"])
-@csrf_exempt
+@api_view(["POST", "GET"])
+@permission_classes([IsAuthenticated])
 def create_checkout_session(request):
     try:
         checkout_session = stripe.checkout.Session.create(
@@ -110,7 +125,8 @@ def create_checkout_session(request):
             'id': checkout_session.id,
             'url': checkout_session.url
         })
-    except Exception as e:
-        return JsonResponse({'error': str(e)}, status=400)
+    except stripe.StripeError:
+        logger.exception("Stripe did not create a checkout session")
+        return JsonResponse({'error': 'The payment page could not be created.'}, status=502)
 
 

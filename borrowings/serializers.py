@@ -99,5 +99,12 @@ class PaymentSerializer(serializers.ModelSerializer):
             "session_id",
             "money_to_pay"
         )
+        read_only_fields = ("status",)
+
+    def validate_borrowing_id(self, borrowing):
+        user = self.context["request"].user
+        if not user.is_staff and borrowing.borrower_id != user.id:
+            raise serializers.ValidationError("This is not your borrowing.")
+        return borrowing
 
 

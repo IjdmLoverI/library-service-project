@@ -9,7 +9,7 @@ from library_service_project import settings
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'library_service_project.settings')
 django.setup()
 
-from users.models import User
+from users.telegram import TooManyAttempts, link_chat
 from borrowings.models import Borrowing
 
 bot = telebot.TeleBot(settings.TELEGRAM_BOT_TOKEN)
@@ -35,16 +35,15 @@ def handle_message(message):
         email = user_email.pop(chat_id)
         password = message.text
         try:
-            user = User.objects.get(email=email)
-            user.telegram_chat_id = chat_id
-            user.save()
-            if user.check_password(password):
-                bot.reply_to(message, "Login successful.")
-                check_borrowings(message, user)
-            else:
-                bot.reply_to(message, "Invalid email or password.")
-        except User.DoesNotExist:
-            bot.reply_to(message, "User does not exist.")
+            user = link_chat(chat_id, email, password)
+        except TooManyAttempts:
+            bot.reply_to(message, "Too many attempts. Please try again in 15 minutes.")
+            return
+        if user:
+            bot.reply_to(message, "Login successful.")
+            check_borrowings(message, user)
+        else:
+            bot.reply_to(message, "Invalid email or password.")
 
 
 @bot.message_handler(commands=['borrowings'])
